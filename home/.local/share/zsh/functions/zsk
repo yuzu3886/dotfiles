@@ -1,0 +1,689 @@
+#autoload
+# Fuzzy finder behaving like `sk --reverse` with a single selection: reads
+# candidates from stdin and prints the chosen one. Matching and ranking
+# reproduce skim defaults (extended search syntax, smart case, arinae
+# algorithm without typos, tiebreak score,begin,end,index).
+# Exit status: 0 selected, 1 nothing selected, 130 aborted.
+
+# The body runs in a subshell: no job control, so the coprocess neither
+# changes process groups nor prints job notices.
+(
+emulate -L zsh
+setopt extended_glob
+
+# The matcher runs as one awk coprocess with LC_ALL=C. Each line is
+# projected to one byte per char so that awk offsets are char indices.
+# Request: "<offset>\t<count>\t<query>". Reply: "<matched>\t<total>\t<n>"
+# then n lines "<comma-separated highlighted char indices>\t<text>".
+local awk_prog='
+function init_tables(    i, c) {
+    for (i = 1; i < 256; i++) {
+        c = sprintf("%c", i)
+        ORD[c] = i; SEPV[c] = 0; LOWV[c] = 0
+    }
+    SEPV[""] = 0; LOWV[""] = 0
+    split(" [ ] { } ( ) | /", F, ""); for (i in F) SEPV[F[i]] = 16
+    SEPV[" "] = 16; SEPV["_"] = 12; SEPV["."] = 12; SEPV["\047"] = 12
+    split("-~:;,\\", F, ""); for (i in F) SEPV[F[i]] = 10
+    split("abcdefghijklmnopqrstuvwxyz", F, ""); for (i in F) LOWV[F[i]] = 1
+    for (i = 1; i <= 126; i++) NACODE[i] = sprintf("%c", 127 + i)
+    UNKNOWN = sprintf("%c", 255)
+    for (i = 161; i <= 186; i++) {
+        WIDE_UP[i] = "\357\274" sprintf("%c", i)
+        WIDE_LO[i] = "\357\275" sprintf("%c", i - 32)
+    }
+}
+
+function utf8_split(s,    n, i, len, b, w) {
+    n = 0; len = length(s); i = 1
+    while (i <= len) {
+        b = ORD[substr(s, i, 1)]
+        w = b < 192 ? 1 : b < 224 ? 2 : b < 240 ? 3 : 4
+        CH[++n] = substr(s, i, w)
+        i += w
+    }
+    return n
+}
+
+# Fullwidth ASCII and U+3000 equal their ASCII form, as in skim char_equal.
+function fold_wide(c,    b2, b3) {
+    if (c == "\343\200\200") return " "
+    if (length(c) != 3 || substr(c, 1, 1) != "\357") return ""
+    b2 = ORD[substr(c, 2, 1)]; b3 = ORD[substr(c, 3, 1)]
+    if (b2 == 188 && b3 >= 129) return sprintf("%c", b3 - 96)
+    if (b2 == 189 && b3 <= 158) return sprintf("%c", b3 - 32)
+    return ""
+}
+
+function wide_lower(s,    i) {
+    s = tolower(s)
+    if (index(s, "\357\274")) for (i = 161; i <= 186; i++) gsub(WIDE_UP[i], WIDE_LO[i], s)
+    return s
+}
+
+function has_upper(s) { return s ~ /[A-Z]/ || s ~ /\357\274[\241-\272]/ }
+
+# P: projected line, FW: "1" where a char was folded from a wide form,
+# which keeps no separator bonus.
+function project(k,    n, i, c, f, p, fw, wide) {
+    n = utf8_split(T[k]); p = ""; fw = ""; wide = 0
+    for (i = 1; i <= n; i++) {
+        c = CH[i]
+        if (length(c) == 1) { p = p c; fw = fw "0"; continue }
+        f = fold_wide(c)
+        if (f != "") { p = p f; fw = fw "1"; wide = 1 }
+        else { p = p UNKNOWN; fw = fw "0" }
+    }
+    P[k] = p; PL[k] = tolower(p); TL[k] = wide_lower(T[k])
+    if (wide) FW[k] = fw
+}
+
+function load(src,    line) {
+    N = 0
+    while ((getline line < src) > 0) {
+        sub(/\r$/, "", line)
+        T[++N] = line
+        if (line ~ /[\200-\377]/) project(N)
+        else PL[N] = tolower(line)
+    }
+    close(src)
+}
+
+function parse_query(q,    s, t, nt, a, o, ors, no, i, term) {
+    NAND = 0
+    delete NAMAP; NNA = 0
+    s = q
+    gsub(/\\ /, "\001", s)
+    t = q; gsub(/^[ \t\r\n\f\v]+|[ \t\r\n\f\v]+$/, "", t)
+    if (t == "") {
+        NAND = 1; NOR[1] = 1; make_engine(1, 1, q)
+        return
+    }
+    gsub(/ *\|+ */, "|", s)
+    nt = split(s, TERMS, " ")
+    for (i = 1; i <= nt; i++) {
+        if (TERMS[i] == "") continue
+        a = ++NAND; no = 0
+        ors = split(TERMS[i], ORT, "|")
+        for (o = 1; o <= ors; o++) {
+            if (ORT[o] == "") continue
+            term = ORT[o]; gsub(/\001/, " ", term)
+            make_engine(a, ++no, term)
+        }
+        NOR[a] = no
+    }
+    if (NAND == 0) { NAND = 1; NOR[1] = 1; make_engine(1, 1, "") }
+}
+
+function make_engine(a, o, q,    exact, inv, pre, post, n, i, c, f, p) {
+    exact = 0; inv = 0; pre = 0; post = 0
+    if (substr(q, 1, 1) == "\047") { exact = 1; q = substr(q, 2) }
+    if (substr(q, 1, 1) == "!") { q = substr(q, 2); exact = 1; inv = 1 }
+    if (q == "") { E_TYPE[a, o] = "all"; return }
+    if (substr(q, 1, 1) == "^") { q = substr(q, 2); exact = 1; pre = 1 }
+    if (q != "" && substr(q, length(q)) == "$") { q = substr(q, 1, length(q) - 1); exact = 1; post = 1 }
+    if (exact) {
+        E_TYPE[a, o] = "exact"
+        E_CASE[a, o] = has_upper(q)
+        E_Q[a, o] = E_CASE[a, o] ? q : wide_lower(q)
+        E_INV[a, o] = inv; E_PRE[a, o] = pre; E_POST[a, o] = post
+        return
+    }
+    E_TYPE[a, o] = "fuzzy"
+    n = utf8_split(q); p = ""
+    for (i = 1; i <= n; i++) {
+        c = CH[i]
+        if (length(c) > 1) {
+            f = fold_wide(c)
+            if (f == "") {
+                if (!(c in NAMAP)) NAMAP[c] = ++NNA <= 126 ? NACODE[NNA] : UNKNOWN
+                f = NAMAP[c]
+            }
+            c = f
+        }
+        p = p c
+    }
+    E_CASE[a, o] = has_upper(p)
+    E_Q[a, o] = E_CASE[a, o] ? p : tolower(p)
+    E_N[a, o] = n
+    for (i = 1; i <= n; i++) E_PC[a, o, i] = substr(E_Q[a, o], i, 1)
+    E_NA[a, o] = p ~ /[\200-\376]/
+}
+
+# Matchers set R_SCORE, R_BEGIN, R_END and, when WANT_HL, R_HL.
+# Exact offsets are bytes and fuzzy offsets chars, as in skim.
+function match_exact(k, a, o,    text, q, lq, lt, b, ok, tmp, cb, ce, i) {
+    q = E_Q[a, o]; lq = length(q)
+    R_HL = ""
+    if (lq == 0) { R_SCORE = 0; R_BEGIN = 0; R_END = 0; return 1 }
+    text = E_CASE[a, o] ? T[k] : (k in TL ? TL[k] : PL[k])
+    lt = length(text); ok = 0
+    if (E_PRE[a, o] && E_POST[a, o]) { if (text == q) { ok = 1; b = 0 } }
+    else if (E_PRE[a, o]) { if (substr(text, 1, lq) == q) { ok = 1; b = 0 } }
+    else if (E_POST[a, o]) { if (lt >= lq && substr(text, lt - lq + 1) == q) { ok = 1; b = lt - lq } }
+    else { b = index(text, q); if (b) { ok = 1; b-- } }
+    if (E_INV[a, o]) {
+        if (ok) return 0
+        R_SCORE = 0; R_BEGIN = 0; R_END = 0; return 1
+    }
+    if (!ok) return 0
+    R_SCORE = lq; R_BEGIN = b; R_END = b + lq
+    if (WANT_HL) {
+        tmp = substr(T[k], 1, b); cb = gsub(/[^\200-\277]/, "", tmp)
+        tmp = substr(T[k], b + 1, lq); ce = gsub(/[^\200-\277]/, "", tmp)
+        for (i = 0; i < ce; i++) R_HL = R_HL " " (cb + i)
+    }
+    return 1
+}
+
+function project_na(k,    n, i, c, f, p) {
+    n = utf8_split(T[k]); p = ""
+    for (i = 1; i <= n; i++) {
+        c = CH[i]
+        if (length(c) > 1) {
+            f = fold_wide(c)
+            if (f == "") f = (c in NAMAP) ? NAMAP[c] : UNKNOWN
+            c = f
+        }
+        p = p c
+    }
+    return p
+}
+
+function bonus(k, orig, j,    prev, b) {
+    if (j == 1) return 16
+    prev = substr(orig, j - 1, 1)
+    b = SEPV[prev]
+    if (b && (k in FW) && substr(FW[k], j - 1, 1) == "1") b = 0
+    return b + 6 * (LOWV[prev] && !LOWV[substr(orig, j, 1)])
+}
+
+# Arinae DP with typos disabled, kept sparse: row i stores only the cells
+# at occurrences of pattern char i (EJ column, EV score * 4 + dir, dir 1
+# diagonal or 3 left). Any other cell is a gap decaying from the previous
+# stored cell of its row, or zero.
+function match_fuzzy(k, a, o,    n, s, orig, i, j, pos, off, fm, jf, lmn, pc, lo, hi,
+                     W, base, pbase, v, ne, pn, pp, pj, pv, cv, cj, mv, lv, best, bestj, cnt, hl, e) {
+    n = E_N[a, o]
+    R_HL = ""
+    if (n > 128) return 0
+    orig = (k in P) ? P[k] : T[k]
+    if (E_NA[a, o] && (k in P)) {
+        orig = project_na(k)
+        s = E_CASE[a, o] ? orig : tolower(orig)
+    } else {
+        s = E_CASE[a, o] ? orig : PL[k]
+    }
+    off = 0
+    for (i = 1; i <= n; i++) {
+        pos = index(substr(s, off + 1), E_PC[a, o, i])
+        if (!pos) return 0
+        off += pos
+        if (i == 1) jf = off
+    }
+    fm = off
+    if (n == 1) {
+        pc = E_PC[a, o, 1]; best = 0; j = jf
+        while (1) {
+            mv = 18 + 2 * bonus(k, orig, j)
+            if (mv > best) { best = mv; bestj = j }
+            pos = index(substr(s, j + 1), pc)
+            if (!pos) break
+            j += pos
+        }
+        R_SCORE = best; R_BEGIN = bestj - 1; R_END = bestj
+        if (WANT_HL) R_HL = bestj - 1
+        return 1
+    }
+    pc = E_PC[a, o, n]; lmn = fm
+    while (pos = index(substr(s, lmn + 1), pc)) lmn += pos
+    W = lmn + 1
+    pn = 0
+    for (i = 1; i <= n; i++) {
+        pc = E_PC[a, o, i]
+        lo = i + jf - 1; hi = lmn - (n - i)
+        base = i * W; pbase = base - W
+        ne = 0; pp = 1
+        j = lo - 1
+        while (1) {
+            pos = index(substr(s, j + 1), pc)
+            if (!pos) break
+            j += pos
+            if (j > hi) break
+            while (pp <= pn && EJ[pbase + pp] <= j - 1) pp++
+            e = pp - 1
+            if (e < 1) { cv = 0; v = 0 }
+            else {
+                cj = EJ[pbase + e]; v = EV[pbase + e]
+                if (cj == j - 1) cv = int(v / 4)
+                else {
+                    cv = int(v / 4) - (v % 4 == 1 ? 6 : 4) - 4 * (j - 2 - cj)
+                    if (cv < 0) cv = 0
+                    v = 0
+                }
+            }
+            mv = cv + 18 + (bonus(k, orig, j) + (v % 4 == 1 ? 11 : 0)) * (i == 1 ? 2 : 1)
+            if (ne) {
+                pj = EJ[base + ne]; pv = EV[base + ne]
+                lv = int(pv / 4) - (pv % 4 == 1 ? 6 : 4) - 4 * (j - pj - 1)
+            } else lv = 0
+            ne++
+            EJ[base + ne] = j
+            EV[base + ne] = mv >= lv ? mv * 4 + 1 : lv * 4 + 3
+        }
+        pn = EN[i] = ne
+    }
+    # The last row is scanned over [fm, lmn] only.
+    best = 0; bestj = 0; base = n * W
+    for (e = 1; e <= pn && EJ[base + e] < fm; e++) ;
+    if (e > 1 && (e > pn || EJ[base + e] > fm)) {
+        cj = EJ[base + e - 1]; v = EV[base + e - 1]
+        cv = int(v / 4) - (v % 4 == 1 ? 6 : 4) - 4 * (fm - 1 - cj)
+        if (cv > best) { best = cv; bestj = fm }
+    }
+    for (; e <= pn; e++) {
+        cv = int(EV[base + e] / 4)
+        if (cv > best) { best = cv; bestj = EJ[base + e] }
+    }
+    if (best <= 0) return 0
+    i = n; j = bestj; cnt = 0; hl = ""
+    e = pn + 1
+    while (i > 0 && j >= jf) {
+        base = i * W
+        if (e > EN[i]) e = EN[i]
+        while (e >= 1 && EJ[base + e] > j) e--
+        if (e < 1) break
+        cj = EJ[base + e]; v = EV[base + e]
+        if (cj < j) {
+            cv = int(v / 4) - (v % 4 == 1 ? 6 : 4) - 4 * (j - 1 - cj)
+            if (cv <= 0) break
+            j = cj
+            continue
+        }
+        if (v % 4 == 1) {
+            if (cnt == 0) R_END = j
+            R_BEGIN = j - 1; cnt++
+            if (WANT_HL) hl = (j - 1) " " hl
+            i--; j--; e = W
+        } else j--
+    }
+    if (cnt == 0) { R_BEGIN = 0; R_END = 0 }
+    R_SCORE = best; R_HL = hl
+    return 1
+}
+
+function match_engine(k, a, o,    t) {
+    t = E_TYPE[a, o]
+    if (t == "fuzzy") return match_fuzzy(k, a, o)
+    if (t == "exact") return match_exact(k, a, o)
+    R_SCORE = 0; R_BEGIN = 0; R_END = 0; R_HL = ""
+    return 1
+}
+
+# AND sums scores and spans the ranges; OR keeps the last best alternative.
+function match_item(k,    a, o, got, bs, bb, be, bh, s, b, e, h) {
+    for (a = 1; a <= NAND; a++) {
+        got = 0
+        for (o = 1; o <= NOR[a]; o++) {
+            if (!match_engine(k, a, o)) continue
+            if (!got || R_SCORE >= bs) { bs = R_SCORE; bb = R_BEGIN; be = R_END; bh = R_HL; got = 1 }
+        }
+        if (!got) return 0
+        if (a == 1) { s = bs; b = bb; e = be; h = bh }
+        else { s += bs; if (bb < b) b = bb; if (be > e) e = be; h = h " " bh }
+    }
+    M_SCORE = s; M_BEGIN = b; M_END = e; M_HL = h
+    return 1
+}
+
+# Without these characters, a query extended at its end can only match a
+# subset of what its prefix matched.
+function narrow_from(q,    l, p) {
+    if (q ~ /[!|\\$]/) return ""
+    for (l = length(q) - 1; l >= 1; l--) {
+        p = substr(q, 1, l)
+        if (p in CACHE) return p
+    }
+    return ""
+}
+
+# "k score begin end" for every match of q.
+function ranks(q,    p, n, i, k, r) {
+    if (q in CACHE) return CACHE[q]
+    if (++NCACHE > 64) { delete CACHE; NCACHE = 1 }
+    p = narrow_from(q)
+    parse_query(q)
+    WANT_HL = 0; r = ""
+    if (p != "") {
+        n = split(CACHE[p], F, " ")
+        for (i = 1; i <= n; i += 4) {
+            k = F[i]
+            if (match_item(k)) r = r " " k " " M_SCORE " " M_BEGIN " " M_END
+        }
+    } else {
+        for (k = 1; k <= N; k++)
+            if (match_item(k)) r = r " " k " " M_SCORE " " M_BEGIN " " M_END
+    }
+    return CACHE[q] = r
+}
+
+function select_top(q, want,    n, i, j, s, c, b, e) {
+    ntop = 0
+    n = split(ranks(q), F, " ")
+    MATCHED = n / 4
+    for (i = 1; i <= n; i += 4) {
+        s = F[i + 1]; b = F[i + 2]; e = F[i + 3]
+        c = ((b < 65535 ? b : 65535) * 65536 + (e < 65535 ? e : 65535)) * 2097152 + F[i]
+        if (ntop == want && (s < TS[ntop] || (s == TS[ntop] && c > TC[ntop]))) continue
+        if (ntop < want) ntop++
+        for (j = ntop; j > 1 && (s > TS[j - 1] || (s == TS[j - 1] && c < TC[j - 1])); j--) {
+            TS[j] = TS[j - 1]; TC[j] = TC[j - 1]; TOP[j] = TOP[j - 1]
+        }
+        TS[j] = s; TC[j] = c; TOP[j] = F[i] + 0
+    }
+}
+
+function reply(off, cnt, q,    i, k, n, hl) {
+    if (q == "") {
+        n = N - off; if (n > cnt) n = cnt; if (n < 0) n = 0
+        printf "%d\t%d\t%d\n", N, N, n
+        for (i = 1; i <= n; i++) printf "\t%s\n", T[off + i]
+        fflush()
+        return
+    }
+    select_top(q, off + cnt)
+    n = ntop - off; if (n < 0) n = 0
+    printf "%d\t%d\t%d\n", MATCHED, N, n
+    parse_query(q); WANT_HL = 1
+    for (i = off + 1; i <= ntop; i++) {
+        k = TOP[i]
+        match_item(k)
+        hl = M_HL; gsub(/^ +| +$/, "", hl); gsub(/ +/, ",", hl)
+        printf "%s\t%s\n", hl, T[k]
+    }
+    fflush()
+}
+
+BEGIN {
+    init_tables(); load(src)
+    while ((getline line) > 0) {
+        i = index(line, "\t"); off = substr(line, 1, i - 1) + 0; line = substr(line, i + 1)
+        i = index(line, "\t"); cnt = substr(line, 1, i - 1) + 0
+        reply(off, cnt, substr(line, i + 1))
+    }
+}
+'
+
+local -i tty in cin cout awk_pid
+exec {tty}<>/dev/tty
+(( tty > 0 )) || exit 2
+local stty_saved
+stty_saved=$(command stty -g <&$tty) || exit 2
+exec {in}<&0
+coproc LC_ALL=C command awk -v src=/dev/fd/3 $awk_prog 3<&$in
+awk_pid=$!
+exec {cin}<&p {cout}>&p {in}<&-
+
+local query= yank= selected= key seq line frame info right pad t c u
+local -i cur=0 sel=0 off=0 matched=0 total=0 rows=0 cols=0 height=1 n=0
+local -i fetch=1 resized=1 accept=0 ret=130 finished=0 first i p r w W len s e col x a b
+local -i ascii full shift ms me msw mew hasl hasr cw vw v2
+local -a size hdr txt hls dc dw sb hlv lastbg
+local -A H
+local prev_query v
+
+{
+  command stty raw -echo <&$tty
+  print -nu $tty $'\e[?1049h\e[H\e[2J'
+  while (( ! finished )); do
+    if (( resized )); then
+      size=(${=$(command stty size <&$tty)})
+      rows=${size[1]:-24} cols=${size[2]:-80}
+      height=$(( rows > 3 ? rows - 2 : 1 ))
+      resized=0 fetch=1
+      print -nu $tty $'\e[2J'
+    fi
+    while :; do
+      if (( sel < off )); then
+        off=sel fetch=1
+      elif (( sel >= off + height )); then
+        off=$(( sel - height + 1 )) fetch=1
+      fi
+      (( fetch )) || break
+      print -ru $cout -- "$off"$'\t'"$height"$'\t'"$query"
+      IFS= read -ru $cin line || { finished=1; break }
+      hdr=("${(@ps:\t:)line}")
+      matched=$hdr[1] total=$hdr[2] n=$hdr[3]
+      txt=() hls=()
+      for (( i = 1; i <= n; i++ )); do
+        IFS= read -ru $cin line || break
+        hls[i]=${line%%$'\t'*} txt[i]=${line#*$'\t'}
+      done
+      fetch=0
+      (( sel >= matched )) && sel=$(( matched > 0 ? matched - 1 : 0 ))
+    done
+    (( finished )) && break
+    if (( accept )); then
+      if (( matched > 0 )); then
+        selected=${txt[sel - off + 1]} ret=0
+      else
+        ret=1
+      fi
+      break
+    fi
+
+    frame=$'\e[?25l\e[H\e[38;5;110m> \e[39m'$query$'\e[K\r\n'
+    info="  $matched/$total" right="$sel/0"
+    (( w = cols - ${#info} - ${#right}, w < 1 && (w = 1) ))
+    pad=${(l:w:: :)}
+    frame+=$'\e[38;5;144m'$info$'\e[39m'$pad$'\e[38;5;144m'$right$'\e[39m\e[K'
+    W=$(( cols - 2 ))
+    for (( r = 1; r <= height; r++ )); do
+      frame+=$'\r\n'
+      if (( r > n )); then
+        frame+=$'\e[K'
+        continue
+      fi
+      # Same layout as skim: shift centres the matched span, "..." marks
+      # cut ends. Rendering repeats skim quirks: a tab expands from the width
+      # of the previous highlight spans counted with tabs as 1.
+      t=${txt[r]} len=${#t}
+      hlv=(${(onu)${(s:,:)hls[r]}})
+      ascii=0
+      if [[ $t == [\ -~]# ]]; then
+        ascii=1 full=len
+      else
+        H=() dc=() dw=() sb=() full=0 col=0 x=-1
+        for i in $hlv; do H[$i]=1; done
+        i=0
+        for c in "${(@s::)t}"; do
+          if [[ $c == $'\t' ]]; then
+            (( w = 8 - full % 8, v2 = 1 ))
+          else
+            [[ $c == [[:cntrl:]] ]] && c='?'
+            w=${(m)#c}
+            (( w = w == 2 ? 2 : 1, v2 = w ))
+          fi
+          (( ${+H[$i]} != x )) && { b=col; x=${+H[$i]} }
+          dc+=("$c") dw+=($w) sb+=($b)
+          (( full += w, col += v2, i++ ))
+        done
+      fi
+      shift=0
+      if (( ${#hlv} )); then
+        ms=$hlv[1] me=$(( hlv[-1] + 1 ))
+        if (( ascii )); then
+          msw=ms mew=me
+        else
+          msw=0 mew=0
+          for (( i = 1; i <= me && i <= len; i++ )); do
+            (( i <= ms && (msw += dw[i]), mew += dw[i] ))
+          done
+        fi
+        if (( mew - msw >= W )); then
+          shift=msw
+        else
+          (( shift = msw - (W - mew + msw) / 2, shift < 0 && (shift = 0) ))
+        fi
+        (( shift > full - W && (shift = full > W ? full - W : 0) ))
+      fi
+      (( hasl = shift > 0, hasr = shift + W < full, cw = W - 3 * (hasl + hasr) ))
+      if (( off + r - 1 == sel )); then
+        frame+=$'\e[38;5;161m>\e[38;5;168m \e[39m'
+        (( hasl )) && frame+='...'
+        frame+=$'\e[48;5;236m'
+        u=$'\e[38;5;151m' v=$'\e[39m'
+      else
+        frame+=$'\e[38;5;161m \e[38;5;168m \e[39m'
+        (( hasl )) && frame+='...'
+        u=$'\e[38;5;108m\e[48;5;0m' v=$'\e[39m\e[49m'
+      fi
+      x=0
+      if (( ascii )); then
+        (( s = shift < len ? shift : len, e = shift + cw < len ? shift + cw : len, vw = e - s ))
+        p=s
+        for (( i = 1; i <= ${#hlv}; i++ )); do
+          (( a = hlv[i], a < p || a >= e )) && continue
+          b=$(( a + 1 ))
+          while (( i < ${#hlv} && hlv[i+1] == b && b < e )); do (( b++, i++ )); done
+          frame+=${t[p+1,a]}$u${t[a+1,b]}$v
+          p=b
+        done
+        frame+=${t[p+1,e]}
+        (( e > s && ${hlv[(Ie)$(( e - 1 ))]} )) && x=1
+      else
+        s=$len e=$len col=0
+        for (( i = 0; i < len; i++ )); do
+          (( s == len && col >= shift && (s = i) ))
+          (( col >= shift + cw )) && { e=i; break }
+          (( col += dw[i+1] ))
+        done
+        vw=0
+        for (( i = s; i < e; i++ )); do
+          if (( i == s || ${+H[$i]} != x )); then
+            col=$sb[i+1]
+            if (( ${+H[$i]} != x )); then
+              (( x )) && frame+=$v || frame+=$u
+              x=${+H[$i]}
+            fi
+          fi
+          c=$dc[i+1]
+          if [[ $c == $'\t' ]]; then
+            w=$(( 8 - col % 8 )) c=${(l:w:: :)}
+          else
+            w=$dw[i+1]
+          fi
+          (( vw + w > W - 3 * hasl )) && break
+          frame+=$c
+          (( col += w, vw += w ))
+        done
+        (( x )) && frame+=$v
+      fi
+      (( off + r - 1 == sel )) && frame+=$'\e[49m'
+      w=0
+      if (( hasr )); then
+        (( w = W - 3 * hasl - vw, w > 3 && (w = 3), w < 0 && (w = 0) ))
+        frame+=${(l:w::.:)}
+      fi
+      lastbg[r]=
+      if (( 3 * hasl + vw + w == W && w == 0 )); then
+        if (( off + r - 1 == sel )); then
+          lastbg[r]=$'\e[48;5;236m'
+        elif (( x )); then
+          lastbg[r]=$'\e[48;5;0m'
+        fi
+      fi
+      frame+=$'\e[K'
+    done
+    if (( matched > height )); then
+      (( x = matched - 1 + height ))
+      (( s = (sel * height + x / 2) / x, w = (height * height + x / 2) / x, w < 1 && (w = 1) ))
+      for (( i = s; i < s + w && i < height; i++ )); do
+        frame+=$'\e['$(( i + 3 ))';'$cols$'H\e[38;5;59m'$lastbg[i+1]$'▐\e[39m\e[49m'
+      done
+    fi
+    frame+=$'\e[1;'$(( 3 + ${(m)#query[1,cur]} ))$'H\e[?25h'
+    print -rnu $tty -- $frame
+
+    # Read every pending key before the next query, so typing never queues.
+    prev_query=$query first=1
+    while :; do
+      if (( first )); then
+        # WINCH traps do not fire in a function subshell: poll the size.
+        key=
+        while ! read -t 0.25 -rk 1 -u $tty key; do
+          [[ $(command stty size <&$tty) != "$rows $cols" ]] && { resized=1; break }
+        done
+        [[ -z $key ]] && break
+        first=0
+      else
+        read -t 0 -rk 1 -u $tty key || break
+      fi
+      if [[ $key == $'\e' ]] && read -t 0.03 -rk 1 -u $tty seq; then
+        if [[ $seq == [\[O] ]]; then
+          while read -t 0.03 -rk 1 -u $tty c; do
+            seq+=$c
+            [[ $c == [@-~] ]] && break
+          done
+        fi
+        key=$'\e'$seq
+      fi
+      len=${#query}
+      case $key in
+        ($'\r'|$'\n') accept=1; break ;;
+        ($'\e'|$'\C-c'|$'\C-g'|$'\C-d') finished=1; break ;;
+        ($'\e[A'|$'\eOA'|$'\C-k'|$'\C-p') (( sel > 0 && sel-- )) ;;
+        ($'\e[B'|$'\eOB'|$'\C-j'|$'\C-n') (( sel < matched - 1 && ++sel )) ;;
+        ($'\e[5~') (( sel = sel > height ? sel - height : 0 )) ;;
+        ($'\e[6~') (( sel = sel + height < matched ? sel + height : (matched > 0 ? matched - 1 : 0) )) ;;
+        ($'\e[D'|$'\eOD'|$'\C-b') (( cur > 0 && cur-- )) ;;
+        ($'\e[C'|$'\eOC'|$'\C-f') (( cur < len && ++cur )) ;;
+        ($'\e[H'|$'\eOH'|$'\e[1~'|$'\e[7~'|$'\e[1;2H'|$'\C-a') cur=0 ;;
+        ($'\e[F'|$'\eOF'|$'\e[4~'|$'\e[8~'|$'\C-e') cur=len ;;
+        ($'\x7f'|$'\C-h')
+          (( cur > 0 )) && { query=${query[1,cur-1]}${query[cur+1,-1]}; (( cur-- )) } ;;
+        ($'\e[3~')
+          (( cur < len )) && query=${query[1,cur]}${query[cur+2,-1]} ;;
+        ($'\C-u') query=${query[cur+1,-1]} cur=0 ;;
+        ($'\C-w')
+          p=cur
+          while (( p > 0 )) && [[ ${query[p]} == [[:space:]] ]]; do (( p-- )); done
+          while (( p > 0 )) && [[ ${query[p]} != [[:space:]] ]]; do (( p-- )); done
+          query=${query[1,p]}${query[cur+1,-1]} cur=p ;;
+        ($'\e\x7f'|$'\e\C-h')
+          p=cur
+          while (( p > 0 )) && [[ ${query[p]} != [[:alnum:]] ]]; do (( p-- )); done
+          while (( p > 0 )) && [[ ${query[p]} == [[:alnum:]] ]]; do (( p-- )); done
+          (( p < cur )) && yank=${query[p+1,cur]}
+          query=${query[1,p]}${query[cur+1,-1]} cur=p ;;
+        ($'\ed')
+          p=cur
+          while (( p < len )) && [[ ${query[p+1]} != [[:alnum:]] ]]; do (( p++ )); done
+          while (( p < len )) && [[ ${query[p+1]} == [[:alnum:]] ]]; do (( p++ )); done
+          yank=${query[cur+1,p]} query=${query[1,cur]}${query[p+1,-1]} ;;
+        ($'\ef'|$'\e[1;2C'|$'\e[1;5C')
+          while (( cur < len )) && [[ ${query[cur+1]} == [[:space:]] ]]; do (( cur++ )); done
+          while (( cur < len )) && [[ ${query[cur+1]} != [[:space:]] ]]; do (( cur++ )); done ;;
+        ($'\eb'|$'\e[1;2D'|$'\e[1;5D')
+          if (( cur > 0 )); then
+            (( cur-- ))
+            while (( cur > 0 )) && [[ ${query[cur+1]} != [[:alnum:]] ]]; do (( cur-- )); done
+            while (( cur > 0 )) && [[ ${query[cur]} == [[:alnum:]] ]]; do (( cur-- )); done
+          fi ;;
+        ($'\C-y') query=${query[1,cur]}$yank${query[cur+1,-1]}; (( cur += ${#yank} )) ;;
+        ($'\C-l') print -nu $tty $'\e[2J' ;;
+        ($'\e'*|[[:cntrl:]]) ;;
+        (*) query=${query[1,cur]}$key${query[cur+1,-1]}; (( cur++ )) ;;
+      esac
+    done
+    [[ $query != $prev_query ]] && fetch=1
+  done
+} always {
+  print -nu $tty $'\e[?25h\e[?1049l'
+  command stty $stty_saved <&$tty
+  exec {cout}>&- {cin}<&-
+  kill $awk_pid 2>/dev/null
+}
+(( ret == 0 )) && print -r -- $selected
+exit ret
+)

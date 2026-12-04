@@ -37,6 +37,7 @@ symlink ".config/git"
 symlink ".config/tig"
 symlink ".config/tmux"
 symlink ".config/vim"
+symlink ".local/share/zsh/functions/zsk"
 
 case "$(uname -s)" in
   Linux*)

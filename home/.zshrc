@@ -87,19 +87,21 @@ zle -N history-beginning-search-forward-end history-search-end
 bindkey '^p' history-beginning-search-backward-end
 bindkey '^n' history-beginning-search-forward-end
 
-_skim_select_history() {
-  local selected="$(history -r -n 1 | sk --reverse)"
+autoload -Uz zsk
+
+_zsk_select_history() {
+  local selected="$(history -r -n 1 | zsk)"
   if [[ -n "${selected}" ]]; then
     BUFFER="${selected}"
     CURSOR=${#BUFFER}
   fi
   zle reset-prompt
 }
-zle -N _skim_select_history
-bindkey '^r' _skim_select_history
+zle -N _zsk_select_history
+bindkey '^r' _zsk_select_history
 
-_skim_cd_repo() {
-  local repo="$(ghq list | sk --reverse)"
+_zsk_cd_repo() {
+  local repo="$(ghq list | zsk)"
   if [[ -z "${repo}" ]]; then
     zle redisplay
     return 0
@@ -109,7 +111,7 @@ _skim_cd_repo() {
   zle accept-line
   zle clear-screen
 }
-zle -N _skim_cd_repo
-bindkey '^]' _skim_cd_repo
+zle -N _zsk_cd_repo
+bindkey '^]' _zsk_cd_repo
 
 [[ -f "${HOME}/.zshrc.local" ]] && source "${HOME}/.zshrc.local"
