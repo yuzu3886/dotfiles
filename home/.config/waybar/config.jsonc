@@ -1,0 +1,49 @@
+{
+  "layer": "top",
+  "position": "top",
+  "height": 30,
+  "modules-left": [
+    "niri/workspaces"
+  ],
+  "modules-center": [
+  ],
+  "modules-right": [
+    "custom/swayidle",
+    "custom/fcitx5",
+    "wireplumber#sink",
+    "clock"
+  ],
+  "niri/workspaces": {
+    "all-outputs": false,
+    "format": "{index}"
+  },
+  "custom/swayidle": {
+    "exec": "~/.config/waybar/scripts/swayidle-status.sh",
+    "exec-if": "systemctl --user is-active --quiet swayidle.service || [ $? -ne 4 ]",
+    "return-type": "json",
+    "signal": 8,
+    "on-click": "if systemctl --user is-active --quiet swayidle.service; then systemctl --user stop swayidle.service; else systemctl --user start swayidle.service; fi; pkill -RTMIN+8 waybar",
+    "interval": 10
+  },
+  "custom/fcitx5": {
+    "exec": "~/.config/waybar/scripts/fcitx5-status.sh",
+    "exec-if": "command -v fcitx5-remote > /dev/null 2>&1",
+    "return-type": "json",
+    "signal": 1,
+    "on-click": "fcitx5-remote -t; pkill -RTMIN+1 waybar"
+  },
+  "wireplumber#sink": {
+    "format": "VOL:{volume:>3}%",
+    "format-muted": "VOL:MUTED",
+    "min-length": 9,
+    "align": 0,
+    "on-click": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
+    "on-scroll-down": "wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.1-",
+    "on-scroll-up": "wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.1+ -l 1.0",
+    "tooltip": false
+  },
+  "clock": {
+    "format": "{:%Y/%m/%d %H:%M}",
+    "tooltip": false
+  }
+}
