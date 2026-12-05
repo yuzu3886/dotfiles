@@ -40,6 +40,7 @@ window#waybar {
 #clock,
 #wireplumber,
 #custom-fcitx5,
-#custom-swayidle {
+#custom-swayidle,
+#custom-power {
     padding: 0 10px;
 }
