@@ -320,16 +320,18 @@ function match_engine(k, a, o,    t) {
     return 1
 }
 
-# AND sums scores and spans the ranges; OR keeps the last best alternative.
-function match_item(k,    a, o, got, bs, bb, be, bh, s, b, e, h) {
-    for (a = 1; a <= NAND; a++) {
+# Matches AND groups a0..NAND: they sum scores and span the ranges; OR
+# keeps the last best alternative. H_* aggregate every group but the last.
+function match_item(k, a0,    a, o, got, bs, bb, be, bh, s, b, e, h) {
+    for (a = a0; a <= NAND; a++) {
+        if (a == NAND) { H_SCORE = s + 0; H_BEGIN = b + 0; H_END = e + 0 }
         got = 0
         for (o = 1; o <= NOR[a]; o++) {
             if (!match_engine(k, a, o)) continue
             if (!got || R_SCORE >= bs) { bs = R_SCORE; bb = R_BEGIN; be = R_END; bh = R_HL; got = 1 }
         }
         if (!got) return 0
-        if (a == 1) { s = bs; b = bb; e = be; h = bh }
+        if (a == a0) { s = bs; b = bb; e = be; h = bh }
         else { s += bs; if (bb < b) b = bb; if (be > e) e = be; h = h " " bh }
     }
     M_SCORE = s; M_BEGIN = b; M_END = e; M_HL = h
@@ -347,22 +349,38 @@ function narrow_from(q,    l, p) {
     return ""
 }
 
-# "k score begin end" for every match of q.
-function ranks(q,    p, n, i, k, r) {
+# "k score begin end hscore hbegin hend" for every match of q, h* covering
+# every AND group but the last. A query narrowed from p reuses the scores of p
+# for the words they share: then only its last group is matched.
+function ranks(q,    p, n, i, k, r, nw, wq, hq, a0, h, s, b, e) {
     if (q in CACHE) return CACHE[q]
-    if (++NCACHE > 64) { delete CACHE; NCACHE = 1 }
+    if (++NCACHE > 64) { delete CACHE; delete CWORDS; delete CHEAD; NCACHE = 1 }
     p = narrow_from(q)
+    nw = split(q, X); wq = ""
+    for (i = 1; i <= nw; i++) { hq = wq; wq = wq (i > 1 ? " " : "") X[i] }
+    CWORDS[q] = wq; CHEAD[q] = nw > 1 ? hq : ""
+    if (p != "" && nw && CWORDS[p] == wq) return CACHE[q] = CACHE[p]
     parse_query(q)
-    WANT_HL = 0; r = ""
-    if (p != "") {
-        n = split(CACHE[p], F, " ")
-        for (i = 1; i <= n; i += 4) {
-            k = F[i]
-            if (match_item(k)) r = r " " k " " M_SCORE " " M_BEGIN " " M_END
-        }
-    } else {
+    WANT_HL = 0; r = ""; a0 = 1
+    if (p != "" && nw > 1) {
+        if (CWORDS[p] == hq) { a0 = NAND; h = 1 }
+        else if (CHEAD[p] == hq) { a0 = NAND; h = 4 }
+    }
+    if (p == "") {
         for (k = 1; k <= N; k++)
-            if (match_item(k)) r = r " " k " " M_SCORE " " M_BEGIN " " M_END
+            if (match_item(k, 1)) r = r " " k " " M_SCORE " " M_BEGIN " " M_END " " H_SCORE " " H_BEGIN " " H_END
+        return CACHE[q] = r
+    }
+    n = split(CACHE[p], F, " ")
+    for (i = 1; i <= n; i += 7) {
+        k = F[i]
+        if (!match_item(k, a0)) continue
+        if (a0 == 1) {
+            r = r " " k " " M_SCORE " " M_BEGIN " " M_END " " H_SCORE " " H_BEGIN " " H_END
+            continue
+        }
+        s = F[i + h]; b = F[i + h + 1]; e = F[i + h + 2]
+        r = r " " k " " (s + M_SCORE) " " (M_BEGIN < b ? M_BEGIN : b) " " (M_END > e ? M_END : e) " " s " " b " " e
     }
     return CACHE[q] = r
 }
@@ -370,8 +388,8 @@ function ranks(q,    p, n, i, k, r) {
 function select_top(q, want,    n, i, j, s, c, b, e) {
     ntop = 0
     n = split(ranks(q), F, " ")
-    MATCHED = n / 4
-    for (i = 1; i <= n; i += 4) {
+    MATCHED = n / 7
+    for (i = 1; i <= n; i += 7) {
         s = F[i + 1]; b = F[i + 2]; e = F[i + 3]
         c = ((b < 65535 ? b : 65535) * 65536 + (e < 65535 ? e : 65535)) * 2097152 + F[i]
         if (ntop == want && (s < TS[ntop] || (s == TS[ntop] && c > TC[ntop]))) continue
@@ -397,7 +415,7 @@ function reply(off, cnt, q,    i, k, n, hl) {
     parse_query(q); WANT_HL = 1
     for (i = off + 1; i <= ntop; i++) {
         k = TOP[i]
-        match_item(k)
+        match_item(k, 1)
         hl = M_HL; gsub(/^ +| +$/, "", hl); gsub(/ +/, ",", hl)
         printf "%s\t%s\n", hl, T[k]
     }
