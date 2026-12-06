@@ -2,7 +2,7 @@
 
 IM=$(fcitx5-remote -n)
 
-if [ "$IM" = "karukan" ]; then
+if [ "${IM}" = "karukan" ] || [ "${IM}" = "sweetime" ]; then
   TEXT="IM: あ"
   CLASS="active"
 else
@@ -10,4 +10,4 @@ else
   CLASS="inactive"
 fi
 
-echo "{\"text\": \"$TEXT\", \"class\": \"$CLASS\"}"
+echo "{\"text\": \"${TEXT}\", \"class\": \"${CLASS}\"}"
