@@ -48,7 +48,7 @@
     "tooltip": false
   },
   "custom/power": {
-    "format": "PWR",
+    "format": "⏻",
     "on-click": "~/.config/waybar/scripts/power-menu.sh",
     "tooltip": false
   }

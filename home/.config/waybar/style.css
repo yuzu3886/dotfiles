@@ -44,3 +44,7 @@ window#waybar {
 #custom-power {
     padding: 0 10px;
 }
+
+#custom-power {
+    margin-right: 1em;
+}
