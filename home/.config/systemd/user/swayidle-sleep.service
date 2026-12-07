@@ -6,7 +6,7 @@ Requisite=graphical-session.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/swayidle -w before-sleep 'swaylock -f'
+ExecStart=/usr/bin/swayidle -w before-sleep 'playerctl -a pause; swaylock -f'
 Restart=on-failure
 
 [Install]
