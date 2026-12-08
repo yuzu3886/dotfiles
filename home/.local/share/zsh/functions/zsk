@@ -115,7 +115,7 @@ function parse_query(q,    s, t, nt, a, o, ors, no, i, term) {
     if (NAND == 0) { NAND = 1; NOR[1] = 1; make_engine(1, 1, "") }
 }
 
-function make_engine(a, o, q,    exact, inv, pre, post, n, i, c, f, p) {
+function make_engine(a, o, q,    exact, inv, pre, post, n, i, p) {
     exact = 0; inv = 0; pre = 0; post = 0
     if (substr(q, 1, 1) == "\047") { exact = 1; q = substr(q, 2) }
     if (substr(q, 1, 1) == "!") { q = substr(q, 2); exact = 1; inv = 1 }
@@ -130,19 +130,7 @@ function make_engine(a, o, q,    exact, inv, pre, post, n, i, c, f, p) {
         return
     }
     E_TYPE[a, o] = "fuzzy"
-    n = utf8_split(q); p = ""
-    for (i = 1; i <= n; i++) {
-        c = CH[i]
-        if (length(c) > 1) {
-            f = fold_wide(c)
-            if (f == "") {
-                if (!(c in NAMAP)) NAMAP[c] = ++NNA <= 126 ? NACODE[NNA] : UNKNOWN
-                f = NAMAP[c]
-            }
-            c = f
-        }
-        p = p c
-    }
+    p = fold_na(q, 1); n = length(p)
     E_CASE[a, o] = has_upper(p)
     E_Q[a, o] = E_CASE[a, o] ? p : tolower(p)
     E_N[a, o] = n
@@ -176,13 +164,18 @@ function match_exact(k, a, o,    text, q, lq, lt, b, ok, tmp, cb, ce, i) {
     return 1
 }
 
-function project_na(k,    n, i, c, f, p) {
-    n = utf8_split(T[k]); p = ""
+# Projects s to one byte per char, mapping chars that do not fold to their
+# NAMAP code, assigned first if add, else UNKNOWN.
+function fold_na(s, add,    n, i, c, f, p) {
+    n = utf8_split(s); p = ""
     for (i = 1; i <= n; i++) {
         c = CH[i]
         if (length(c) > 1) {
             f = fold_wide(c)
-            if (f == "") f = (c in NAMAP) ? NAMAP[c] : UNKNOWN
+            if (f == "") {
+                if (add && !(c in NAMAP)) NAMAP[c] = ++NNA <= 126 ? NACODE[NNA] : UNKNOWN
+                f = (c in NAMAP) ? NAMAP[c] : UNKNOWN
+            }
             c = f
         }
         p = p c
@@ -209,7 +202,7 @@ function match_fuzzy(k, a, o,    n, s, orig, i, j, pos, off, fm, jf, lmn, pc, lo
     if (n > 128) return 0
     orig = (k in P) ? P[k] : T[k]
     if (E_NA[a, o] && (k in P)) {
-        orig = project_na(k)
+        orig = fold_na(T[k], 0)
         s = E_CASE[a, o] ? orig : tolower(orig)
     } else {
         s = E_CASE[a, o] ? orig : PL[k]
@@ -321,8 +314,9 @@ function match_engine(k, a, o,    t) {
 }
 
 # Matches AND groups a0..NAND: they sum scores and span the ranges; OR
-# keeps the last best alternative. H_* aggregate every group but the last.
-function match_item(k, a0,    a, o, got, bs, bb, be, bh, s, b, e, h) {
+# keeps the last best alternative. s, b, e total the groups before a0.
+# H_* aggregate every group but the last.
+function match_item(k, a0, s, b, e,    a, o, got, bs, bb, be, bh, h) {
     for (a = a0; a <= NAND; a++) {
         if (a == NAND) { H_SCORE = s + 0; H_BEGIN = b + 0; H_END = e + 0 }
         got = 0
@@ -331,7 +325,7 @@ function match_item(k, a0,    a, o, got, bs, bb, be, bh, s, b, e, h) {
             if (!got || R_SCORE >= bs) { bs = R_SCORE; bb = R_BEGIN; be = R_END; bh = R_HL; got = 1 }
         }
         if (!got) return 0
-        if (a == a0) { s = bs; b = bb; e = be; h = bh }
+        if (a == 1) { s = bs; b = bb; e = be; h = bh }
         else { s += bs; if (bb < b) b = bb; if (be > e) e = be; h = h " " bh }
     }
     M_SCORE = s; M_BEGIN = b; M_END = e; M_HL = h
@@ -352,7 +346,9 @@ function narrow_from(q,    l, p) {
 # "k score begin end hscore hbegin hend" for every match of q, h* covering
 # every AND group but the last. A query narrowed from p reuses the scores of p
 # for the words they share: then only its last group is matched.
-function ranks(q,    p, n, i, k, r, nw, wq, hq, a0, h, s, b, e) {
+function rank_rec(k) { return " " k " " M_SCORE " " M_BEGIN " " M_END " " H_SCORE " " H_BEGIN " " H_END }
+
+function ranks(q,    p, n, i, k, r, nw, wq, hq, a0, h) {
     if (q in CACHE) return CACHE[q]
     if (++NCACHE > 64) { delete CACHE; delete CWORDS; delete CHEAD; NCACHE = 1 }
     p = narrow_from(q)
@@ -361,26 +357,18 @@ function ranks(q,    p, n, i, k, r, nw, wq, hq, a0, h, s, b, e) {
     CWORDS[q] = wq; CHEAD[q] = nw > 1 ? hq : ""
     if (p != "" && nw && CWORDS[p] == wq) return CACHE[q] = CACHE[p]
     parse_query(q)
-    WANT_HL = 0; r = ""; a0 = 1
+    WANT_HL = 0; r = ""; a0 = 1; h = 1
     if (p != "" && nw > 1) {
-        if (CWORDS[p] == hq) { a0 = NAND; h = 1 }
+        if (CWORDS[p] == hq) a0 = NAND
         else if (CHEAD[p] == hq) { a0 = NAND; h = 4 }
     }
     if (p == "") {
         for (k = 1; k <= N; k++)
-            if (match_item(k, 1)) r = r " " k " " M_SCORE " " M_BEGIN " " M_END " " H_SCORE " " H_BEGIN " " H_END
-        return CACHE[q] = r
-    }
-    n = split(CACHE[p], F, " ")
-    for (i = 1; i <= n; i += 7) {
-        k = F[i]
-        if (!match_item(k, a0)) continue
-        if (a0 == 1) {
-            r = r " " k " " M_SCORE " " M_BEGIN " " M_END " " H_SCORE " " H_BEGIN " " H_END
-            continue
-        }
-        s = F[i + h]; b = F[i + h + 1]; e = F[i + h + 2]
-        r = r " " k " " (s + M_SCORE) " " (M_BEGIN < b ? M_BEGIN : b) " " (M_END > e ? M_END : e) " " s " " b " " e
+            if (match_item(k, 1)) r = r rank_rec(k)
+    } else {
+        n = split(CACHE[p], F, " ")
+        for (i = 1; i <= n; i += 7)
+            if (match_item(F[i], a0, F[i + h], F[i + h + 1], F[i + h + 2])) r = r rank_rec(F[i])
     }
     return CACHE[q] = r
 }
@@ -578,12 +566,10 @@ local prev_query v
         done
         vw=0
         for (( i = s; i < e; i++ )); do
-          if (( i == s || ${+H[$i]} != x )); then
-            col=$sb[i+1]
-            if (( ${+H[$i]} != x )); then
-              (( x )) && frame+=$v || frame+=$u
-              x=${+H[$i]}
-            fi
+          (( i == s || ${+H[$i]} != x )) && col=$sb[i+1]
+          if (( ${+H[$i]} != x )); then
+            (( x )) && frame+=$v || frame+=$u
+            x=${+H[$i]}
           fi
           c=$dc[i+1]
           if [[ $c == $'\t' ]]; then
