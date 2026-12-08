@@ -41,6 +41,7 @@ symlink ".local/share/zsh/functions/zsk"
 
 case "$(uname -s)" in
   Linux*)
+    symlink ".config/autostart/org.fcitx.Fcitx5.desktop"
     symlink ".config/environment.d/fcitx5.conf"
     symlink ".config/fontconfig"
     symlink ".config/foot"
