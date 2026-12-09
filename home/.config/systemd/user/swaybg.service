@@ -4,7 +4,7 @@ After=graphical-session.target
 Requisite=graphical-session.target
 
 [Service]
-ExecStart=/usr/bin/swaybg -m fill -i "%h/Pictures/wallpaper.jpg"
+ExecStart=/bin/sh -c 'set -- "$$HOME"/Pictures/wallpaper.*; [ -e "$$1" ] && exec /usr/bin/swaybg -m fill -i "$$1"'
 Restart=on-failure
 
 [Install]
