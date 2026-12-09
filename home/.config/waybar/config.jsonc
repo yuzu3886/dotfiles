@@ -22,9 +22,8 @@
     "exec": "~/.config/waybar/scripts/swayidle-status.sh",
     "exec-if": "systemctl --user is-active --quiet swayidle.service || [ $? -ne 4 ]",
     "return-type": "json",
-    "signal": 8,
-    "on-click": "if systemctl --user is-active --quiet swayidle.service; then systemctl --user stop swayidle.service; else systemctl --user start swayidle.service; fi; pkill -RTMIN+8 waybar",
-    "interval": 10
+    "on-click": "if systemctl --user is-active --quiet swayidle.service; then systemctl --user stop swayidle.service; else systemctl --user start swayidle.service; fi",
+    "restart-interval": 5
   },
   "custom/fcitx5": {
     "exec": "~/.config/waybar/scripts/fcitx5-status.sh",
