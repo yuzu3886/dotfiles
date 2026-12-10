@@ -40,6 +40,10 @@ set wildignorecase
 cnoremap <C-n> <Down>
 cnoremap <C-p> <Up>
 
+if executable('fcitx5-remote')
+  autocmd MyGroup InsertLeave * system(['fcitx5-remote', '-c'])
+endif
+
 filetype plugin indent on | syntax enable
 
 vpm#Add('https://github.com/cocopon/iceberg.vim')
