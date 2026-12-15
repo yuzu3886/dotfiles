@@ -1,0 +1,6 @@
+#!/bin/sh
+
+Selection=true
+LoginShell=/usr/bin/zsh --login
+
+exec "$@"

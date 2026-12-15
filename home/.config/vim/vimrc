@@ -1,0 +1,46 @@
+vim9script
+
+augroup MyGroup
+  autocmd!
+augroup END
+
+mkdir(expand('~/.local/state/vim'), 'p')
+
+set autocomplete
+set autocompletedelay=100
+set autoindent
+set background=dark
+set backspace=indent,eol,nostop
+set belloff=all
+set completeopt=menuone,noselect
+set expandtab
+set ignorecase
+set laststatus=2
+set list
+set listchars=tab:>_,trail:-
+set noswapfile
+set pumopt=height:10,maxwidth:80,opacity:80
+set shiftwidth=0
+set smartcase
+set softtabstop=-1
+set tabstop=2
+set ttimeout
+set ttimeoutlen=100
+set viminfofile=~/.local/state/vim/viminfo
+set virtualedit=block
+set wildignorecase
+
+if exists('+termguicolors') && $TERM !=# 'linux'
+  set termguicolors
+endif
+
+cnoremap <C-n> <Down>
+cnoremap <C-p> <Up>
+
+if executable('fcitx5-remote')
+  autocmd MyGroup InsertLeave * system(['fcitx5-remote', '-c'])
+endif
+
+filetype plugin indent on | syntax enable
+
+colorscheme habamax

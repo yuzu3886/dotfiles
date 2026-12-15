@@ -1,0 +1,11 @@
+[Unit]
+PartOf=graphical-session.target
+After=graphical-session.target
+Requisite=graphical-session.target
+
+[Service]
+ExecStart=/bin/sh -c 'set -- "$$HOME"/Pictures/wallpaper.*; [ -e "$$1" ] && exec /usr/bin/swaybg -m fill -i "$$1"'
+Restart=on-failure
+
+[Install]
+WantedBy=graphical-session.target

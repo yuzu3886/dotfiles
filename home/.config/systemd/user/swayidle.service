@@ -1,0 +1,12 @@
+[Unit]
+PartOf=graphical-session.target
+After=graphical-session.target
+Requisite=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/swayidle -w timeout 900 'systemctl suspend'
+Restart=on-failure
+
+[Install]
+WantedBy=graphical-session.target
