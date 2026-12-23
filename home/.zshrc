@@ -111,7 +111,7 @@ zle -N _select_history
 bindkey '^r' _select_history
 
 _cd_repo() {
-  local repo="$(ghq list | sk --reverse)"
+  local repo="$(ghq list | sk --reverse --typos)"
   if [[ -z "${repo}" ]]; then
     zle redisplay
     return 0
