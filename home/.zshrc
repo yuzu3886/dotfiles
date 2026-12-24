@@ -5,6 +5,8 @@ zf_mkdir -p \
   "${XDG_DATA_HOME}/zsh/completions" \
   "${XDG_STATE_HOME}/zsh"
 
+ZSH_COMPDUMP="${XDG_CACHE_HOME}/zsh/zcompdump"
+
 _gen_completion() {
   local cmd="$1"
   local target="$2"
@@ -15,7 +17,7 @@ _gen_completion() {
   if [[ ! -f "${dist}" || "${commands[${cmd}]}" -nt "${dist}" ]]; then
     if "$@" > "${dist}.tmp"; then
       mv -f "${dist}.tmp" "${dist}"
-      rm -f "${XDG_CACHE_HOME}/zsh/zcompdump"
+      rm -f "${ZSH_COMPDUMP}"
     else
       rm -f "${dist}.tmp"
     fi
@@ -31,8 +33,14 @@ typeset -U fpath
 
 fpath=(
   "${XDG_DATA_HOME}/zsh/completions"
+  "${XDG_DATA_HOME}/zsh/functions"
   ${fpath}
 )
+
+autoload -Uz zpk
+
+zpk lo https://github.com/zsh-users/zsh-completions
+zpk ll https://github.com/zsh-users/zsh-syntax-highlighting
 
 HISTFILE="${XDG_STATE_HOME}/zsh/history"
 HISTSIZE=10000
@@ -70,14 +78,13 @@ PROMPT='%B%F{green}${ZMX_SESSION:+[zmx:${ZMX_SESSION}]}${CURRENT_PATH}%f%b %# '
 
 autoload -Uz compinit
 () {
-  local dump="${XDG_CACHE_HOME}/zsh/zcompdump"
-  local -a fresh=(${dump}(N.mh-24))
+  local -a fresh=(${ZSH_COMPDUMP}(N.mh-24))
   if (( ${#fresh} )); then
-    compinit -C -d "${dump}"
+    compinit -C -d "${ZSH_COMPDUMP}"
   else
-    compinit -d "${dump}"
-    touch "${dump}"
-    zcompile "${dump}"
+    compinit -d "${ZSH_COMPDUMP}"
+    touch "${ZSH_COMPDUMP}"
+    zcompile "${ZSH_COMPDUMP}"
   fi
 }
 

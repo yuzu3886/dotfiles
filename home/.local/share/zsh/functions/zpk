@@ -1,0 +1,67 @@
+#!/usr/bin/env zsh
+
+zmodload zsh/sched
+
+typeset -ga ZPK_MODULES
+
+typeset -g ZPK_MODULE_DIR="${ZPK_MODULE_DIR:-${XDG_DATA_HOME}/zsh/modules}"
+
+__zpk_clear_compdump() {
+  rm -f "${ZSH_COMPDUMP}"
+}
+
+__zpk_install() {
+  local url="$1"
+  local module="${url:t}"
+  local dir="${ZPK_MODULE_DIR}/${module}"
+  if [[ ! -d "${dir}" ]]; then
+    printf "Installing %s\n" "${module}"
+    mkdir -p "${ZPK_MODULE_DIR}" || return 1
+    local tmp
+    tmp="$(mktemp -d "${ZPK_MODULE_DIR}/.tmp.XXXXXX")" || return 1
+    {
+      git clone --depth 1 --recurse-submodules --shallow-submodules "${url}" "${tmp}/${module}" || return 1
+      mv "${tmp}/${module}" "${ZPK_MODULE_DIR}/" 2>/dev/null || [[ -d "${dir}" ]] || return 1
+    } always {
+      rm -rf "${tmp}"
+    }
+    __zpk_clear_compdump
+  fi
+  ZPK_MODULES+=("${module}")
+}
+
+__zpk_source() {
+  local f="${ZPK_MODULE_DIR}/$1/$1.plugin.zsh"
+  [[ -r "${f}" ]] && source "${f}"
+}
+
+_zpk_lo() {
+  __zpk_install "$1" && __zpk_source "${1:t}"
+}
+
+_zpk_ll() {
+  __zpk_install "$1" && sched +0 __zpk_source "${1:t}"
+}
+
+_zpk_up() {
+  local module dir
+  for module in "${ZPK_MODULES[@]}"; do
+    dir="${ZPK_MODULE_DIR}/${module}"
+    [[ -d "${dir}/.git" ]] || continue
+    printf "Updating %s\n" "${module}"
+    git -C "${dir}" pull --ff-only && __zpk_clear_compdump
+  done
+}
+
+zpk() {
+  local subcommand="$1"
+  if (( $+functions[_zpk_${subcommand}] )); then
+    shift
+    "_zpk_${subcommand}" "$@"
+  else
+    printf "Unknown subcommand: %s\n" "${subcommand}" >&2
+    return 1
+  fi
+}
+
+zpk "$@"
