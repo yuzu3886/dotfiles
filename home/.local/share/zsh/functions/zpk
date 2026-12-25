@@ -61,6 +61,7 @@ __zpk_load_deferred() {
   } always {
     (( TRY_BLOCK_INTERRUPT = 0 ))
     (( ${#_zpk_deferred_modules} )) && __zpk_schedule
+    zle -l zle-line-pre-redraw && zle zle-line-pre-redraw -w
     zle reset-prompt
   }
 }
