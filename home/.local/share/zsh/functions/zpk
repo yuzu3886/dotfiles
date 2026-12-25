@@ -1,6 +1,6 @@
 #!/usr/bin/env zsh
 
-typeset -ga _zpk_modules
+typeset -gaU _zpk_modules
 typeset -ga _zpk_defer_modules
 
 typeset -g ZPK_MODULE_DIR="${ZPK_MODULE_DIR:-${XDG_DATA_HOME}/zsh/modules}"
