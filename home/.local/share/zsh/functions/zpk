@@ -1,7 +1,7 @@
 #!/usr/bin/env zsh
 
 typeset -gaU _zpk_modules
-typeset -ga _zpk_defer_modules
+typeset -ga _zpk_deferred_modules
 
 typeset -g ZPK_MODULE_DIR="${ZPK_MODULE_DIR:-${XDG_DATA_HOME}/zsh/modules}"
 
@@ -12,93 +12,102 @@ __zpk_clear_compdump() {
 __zpk_install() {
   local url="$1"
   local module="${url:t}"
-  local dir="${ZPK_MODULE_DIR}/${module}"
-  if [[ ! -d "${dir}" ]]; then
-    printf "Installing %s\n" "${module}"
-    mkdir -p "${ZPK_MODULE_DIR}" || return 1
-    local tmp
-    tmp="$(mktemp -d "${ZPK_MODULE_DIR}/.tmp.XXXXXX")" || return 1
-    {
-      GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 \
-        clone --depth 1 --recurse-submodules --shallow-submodules "${url}" "${tmp}/${module}" || return 1
-      mv "${tmp}/${module}" "${ZPK_MODULE_DIR}/" 2>/dev/null || [[ -d "${dir}" ]] || return 1
-    } always {
-      rm -rf "${tmp}"
-    }
+  local tmp_dir
+
+  printf "Installing %s\n" "${module}"
+  mkdir -p "${ZPK_MODULE_DIR}" || return 1
+  tmp_dir="$(mktemp -d "${ZPK_MODULE_DIR}/.tmp.XXXXXX")" || return 1
+  {
+    GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 \
+      clone --depth 1 --recurse-submodules --shallow-submodules "${url}" "${tmp_dir}/${module}" || return 1
+    mv "${tmp_dir}/${module}" "${ZPK_MODULE_DIR}/" 2>/dev/null || [[ -d "${ZPK_MODULE_DIR}/${module}" ]] || return 1
+  } always {
+    rm -rf "${tmp_dir}"
+  }
+}
+
+__zpk_add() {
+  local url="$1"
+  local module="${url:t}"
+
+  if [[ ! -d "${ZPK_MODULE_DIR}/${module}" ]]; then
+    __zpk_install "${url}" || return 1
     __zpk_clear_compdump
   fi
   _zpk_modules+=("${module}")
 }
 
 __zpk_source() {
-  local f="${ZPK_MODULE_DIR}/$1/$1.plugin.zsh"
-  if [[ ! -r "${f}" ]]; then
-    printf "Plugin file not found: %s\n" "${f}" >&2
+  local _zpk_plugin_file="${ZPK_MODULE_DIR}/$1/$1.plugin.zsh"
+
+  if [[ ! -r "${_zpk_plugin_file}" ]]; then
+    printf "Plugin file not found: %s\n" "${_zpk_plugin_file}" >&2
     return 1
   fi
-  source "${f}"
+  source "${_zpk_plugin_file}"
 }
 
-__zpk_defer_resume() {
-  local _zpk_fd=$1 _zpk_module
+__zpk_schedule_deferred() {
+  local fd
+  exec {fd}</dev/null
+  zle -Fw "${fd}" __zpk_load_deferred
+}
+
+__zpk_load_deferred() {
+  local _zpk_fd="$1" _zpk_module
+
   zle -F "${_zpk_fd}"
   exec {_zpk_fd}<&-
   {
-    while (( ${#_zpk_defer_modules} && !KEYS_QUEUED_COUNT && !PENDING )); do
-      _zpk_module="${_zpk_defer_modules[1]}"
-      shift _zpk_defer_modules
+    while (( ${#_zpk_deferred_modules} && !KEYS_QUEUED_COUNT && !PENDING )); do
+      _zpk_module="${_zpk_deferred_modules[1]}"
+      shift _zpk_deferred_modules
       __zpk_source "${_zpk_module}"
     done
   } always {
     (( TRY_BLOCK_INTERRUPT = 0 ))
-    if (( ${#_zpk_defer_modules} )); then
-      __zpk_defer_schedule
-    fi
+    (( ${#_zpk_deferred_modules} )) && __zpk_schedule_deferred
     zle reset-prompt
   }
 }
-zle -N __zpk_defer_resume
+zle -N __zpk_load_deferred
 
-__zpk_defer_schedule() {
-  local fd
-  exec {fd}</dev/null
-  zle -Fw "${fd}" __zpk_defer_resume
+__zpk_load() {
+  __zpk_add "$1" && __zpk_source "${1:t}"
 }
 
-_zpk_lo() {
-  __zpk_install "$1" && __zpk_source "${1:t}"
+__zpk_defer() {
+  __zpk_add "$1" || return
+  (( ${#_zpk_deferred_modules} )) || __zpk_schedule_deferred
+  _zpk_deferred_modules+=("${1:t}")
 }
 
-_zpk_ll() {
-  __zpk_install "$1" || return
-  (( ${#_zpk_defer_modules} )) || __zpk_defer_schedule
-  _zpk_defer_modules+=("${1:t}")
-}
-
-_zpk_up() {
-  local module dir before after
+__zpk_update() {
+  local module dir old_head new_head
   local -i ret=0
+
   for module in "${_zpk_modules[@]}"; do
     dir="${ZPK_MODULE_DIR}/${module}"
     [[ -d "${dir}/.git" ]] || continue
     printf "Updating %s\n" "${module}"
-    before="$(git -C "${dir}" rev-parse HEAD)"
+    old_head="$(git -C "${dir}" rev-parse HEAD)"
     git -C "${dir}" pull --ff-only || ret=1
-    after="$(git -C "${dir}" rev-parse HEAD)"
-    [[ "${before}" == "${after}" ]] || __zpk_clear_compdump
+    new_head="$(git -C "${dir}" rev-parse HEAD)"
+    [[ "${old_head}" == "${new_head}" ]] || __zpk_clear_compdump
   done
   return ret
 }
 
 zpk() {
-  local subcommand="$1"
-  if (( $+functions[_zpk_${subcommand}] )); then
-    shift
-    "_zpk_${subcommand}" "$@"
-  else
-    printf "Unknown subcommand: %s\n" "${subcommand}" >&2
-    return 1
-  fi
+  case "$1" in
+    lo) __zpk_load "$2" ;;
+    ll) __zpk_defer "$2" ;;
+    up) __zpk_update ;;
+    *)
+      printf "Unknown subcommand: %s\n" "$1" >&2
+      return 1
+      ;;
+  esac
 }
 
 zpk "$@"
