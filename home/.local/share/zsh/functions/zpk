@@ -72,13 +72,18 @@ _zpk_ll() {
 }
 
 _zpk_up() {
-  local module dir
+  local module dir before after
+  local -i ret=0
   for module in "${_zpk_modules[@]}"; do
     dir="${ZPK_MODULE_DIR}/${module}"
     [[ -d "${dir}/.git" ]] || continue
     printf "Updating %s\n" "${module}"
-    git -C "${dir}" pull --ff-only && __zpk_clear_compdump
+    before="$(git -C "${dir}" rev-parse HEAD)"
+    git -C "${dir}" pull --ff-only || ret=1
+    after="$(git -C "${dir}" rev-parse HEAD)"
+    [[ "${before}" == "${after}" ]] || __zpk_clear_compdump
   done
+  return ret
 }
 
 zpk() {
