@@ -19,7 +19,8 @@ __zpk_install() {
     local tmp
     tmp="$(mktemp -d "${ZPK_MODULE_DIR}/.tmp.XXXXXX")" || return 1
     {
-      git clone --depth 1 --recurse-submodules --shallow-submodules "${url}" "${tmp}/${module}" || return 1
+      GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 \
+        clone --depth 1 --recurse-submodules --shallow-submodules "${url}" "${tmp}/${module}" || return 1
       mv "${tmp}/${module}" "${ZPK_MODULE_DIR}/" 2>/dev/null || [[ -d "${dir}" ]] || return 1
     } always {
       rm -rf "${tmp}"
