@@ -31,6 +31,7 @@ __zpk_source() {
   local _zpk_file="${ZPK_MODULE_DIR}/$1/$1.plugin.zsh"
 
   if [[ ! -r "${_zpk_file}" ]]; then
+    zle && zle -I
     printf "Plugin file not found: %s\n" "${_zpk_file}" >&2
     return 1
   fi
