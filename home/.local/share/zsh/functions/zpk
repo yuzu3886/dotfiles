@@ -1,5 +1,7 @@
 #!/usr/bin/env zsh
 
+zmodload -F zsh/system b:sysopen
+
 typeset -g ZPK_MODULE_DIR="${ZPK_MODULE_DIR:-${XDG_DATA_HOME}/zsh/modules}"
 typeset -gaU _zpk_modules
 typeset -ga _zpk_deferred_modules
@@ -42,8 +44,7 @@ __zpk_defer() {
 
 __zpk_schedule() {
   local fd
-  exec {fd}</dev/null
-  zle -Fw "${fd}" __zpk_load_deferred
+  sysopen -r -o cloexec -u fd /dev/null && zle -Fw "${fd}" __zpk_load_deferred
 }
 
 __zpk_load_deferred() {
