@@ -32,7 +32,11 @@ __zpk_install() {
 
 __zpk_source() {
   local f="${ZPK_MODULE_DIR}/$1/$1.plugin.zsh"
-  [[ -r "${f}" ]] && source "${f}"
+  if [[ ! -r "${f}" ]]; then
+    printf "Plugin file not found: %s\n" "${f}" >&2
+    return 1
+  fi
+  source "${f}"
 }
 
 __zpk_defer_resume() {
