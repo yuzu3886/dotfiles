@@ -1,8 +1,7 @@
 #!/usr/bin/env zsh
 
-zmodload zsh/sched
-
-typeset -ga ZPK_MODULES
+typeset -ga _zpk_modules
+typeset -ga _zpk_defer_modules
 
 typeset -g ZPK_MODULE_DIR="${ZPK_MODULE_DIR:-${XDG_DATA_HOME}/zsh/modules}"
 
@@ -27,7 +26,7 @@ __zpk_install() {
     }
     __zpk_clear_compdump
   fi
-  ZPK_MODULES+=("${module}")
+  _zpk_modules+=("${module}")
 }
 
 __zpk_source() {
@@ -35,17 +34,45 @@ __zpk_source() {
   [[ -r "${f}" ]] && source "${f}"
 }
 
+__zpk_defer_resume() {
+  local _zpk_fd=$1 _zpk_module
+  zle -F "${_zpk_fd}"
+  exec {_zpk_fd}<&-
+  {
+    while (( ${#_zpk_defer_modules} && !KEYS_QUEUED_COUNT && !PENDING )); do
+      _zpk_module="${_zpk_defer_modules[1]}"
+      shift _zpk_defer_modules
+      __zpk_source "${_zpk_module}"
+    done
+  } always {
+    (( TRY_BLOCK_INTERRUPT = 0 ))
+    if (( ${#_zpk_defer_modules} )); then
+      __zpk_defer_schedule
+    fi
+    zle reset-prompt
+  }
+}
+zle -N __zpk_defer_resume
+
+__zpk_defer_schedule() {
+  local fd
+  exec {fd}</dev/null
+  zle -Fw "${fd}" __zpk_defer_resume
+}
+
 _zpk_lo() {
   __zpk_install "$1" && __zpk_source "${1:t}"
 }
 
 _zpk_ll() {
-  __zpk_install "$1" && sched +0 __zpk_source "${1:t}"
+  __zpk_install "$1" || return
+  (( ${#_zpk_defer_modules} )) || __zpk_defer_schedule
+  _zpk_defer_modules+=("${1:t}")
 }
 
 _zpk_up() {
   local module dir
-  for module in "${ZPK_MODULES[@]}"; do
+  for module in "${_zpk_modules[@]}"; do
     dir="${ZPK_MODULE_DIR}/${module}"
     [[ -d "${dir}/.git" ]] || continue
     printf "Updating %s\n" "${module}"
