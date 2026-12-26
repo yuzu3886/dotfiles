@@ -2,6 +2,7 @@
 
 zmodload -F zsh/system b:sysopen
 
+typeset -g ZSH_COMPDUMP="${ZSH_COMPDUMP:-${HOME}/.zcompdump}"
 typeset -g ZPK_MODULE_DIR="${ZPK_MODULE_DIR:-${XDG_DATA_HOME}/zsh/modules}"
 typeset -gaU _zpk_modules
 typeset -ga _zpk_deferred_modules
